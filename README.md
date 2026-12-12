@@ -137,9 +137,9 @@ See [GitHub repository protection setup](.github/PROTECTIONS.md) for the
 **manual GitHub Settings** steps needed to actually enforce protection on
 `main`, and enable secret scanning and Dependabot alerts.
 
-## Dependency versions (verified November 2, 2026)
+## Dependency versions (verified December 11, 2026)
 
-- `playwright==1.65.2` — pinned Python Playwright runtime version.
+- `playwright==1.66.0` — pinned Python Playwright runtime version.
 - `tzdata==2026.6` — latest published Python time zone data, released October 28, 2026.
 - GitHub Actions `actions/checkout@v7` and `actions/setup-python@v7` — current major versions.
 - `github/codeql-action@v4` — latest supported major version.
