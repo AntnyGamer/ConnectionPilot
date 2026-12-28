@@ -39,7 +39,7 @@ from storage import Store
 from security import restrict_posix_data, safe_diagnostic
 
 APP_DIR = Path.home() / "ConnectionPilot"
-APP_VERSION = "v1.1.3"
+APP_VERSION = "v1.1.4"
 
 
 def _startup_storage_error(message):
@@ -244,7 +244,8 @@ class App:
         self.stop_btn.pack(side="left")
 
         self.stats = tk.StringVar(value="Loading progress…")
-        ttk.Label(panel, textvariable=self.stats, style="Card.TLabel").pack(anchor="w", pady=(6, 7))
+        ttk.Label(panel, textvariable=self.stats, style="Card.TLabel", wraplength=690,
+                  justify="left").pack(anchor="w", pady=(6, 7))
         progress_actions = ttk.Frame(panel, style="Card.TFrame")
         progress_actions.pack(fill="x", pady=(0, 7))
         self.retry_btn = ttk.Button(progress_actions, text="Retry safe skips",
@@ -287,6 +288,7 @@ class App:
             value = saved.get(name, "")
             result[name] = value if isinstance(value, str) else ""
         result["degree"] = saved.get("degree", "Any") if saved.get("degree") in ("Any", "2nd only", "2nd or 3rd") else "Any"
+        result["verify_partial"] = saved.get("verify_partial") is True
         try:
             result["min_score"] = max(0, min(100, int(saved.get("min_score", 25))))
         except (ValueError, TypeError, OverflowError):
@@ -297,6 +299,8 @@ class App:
         chosen = [field.capitalize() for field in (*FILTER_FIELDS, "exclude") if self.filters.get(field, "").strip()]
         if self.filters["degree"] != "Any":
             chosen.append("degree")
+        if self.filters.get("verify_partial"):
+            chosen.append("check incomplete cards")
         return "Profile keywords: " + (", ".join(chosen) if chosen else "none") + f" · Match score ≥ {self.filters['min_score']}"
 
     def refresh_pacing(self):
@@ -352,8 +356,11 @@ class App:
         ttk.Label(opts, text="Minimum interest score (0–100)").grid(row=0, column=1, sticky="w", padx=(25, 0))
         minimum = tk.IntVar(value=self.filters["min_score"])
         ttk.Spinbox(opts, textvariable=minimum, from_=0, to=100, width=7).grid(row=1, column=1, sticky="w", padx=(25, 0), pady=4)
-        ttk.Label(container, text="Matches are checked against visible profile text, not verified LinkedIn "
-                  "metadata. Search terms still control initial discovery.", wraplength=610).pack(anchor="w", pady=(0, 10))
+        verify_partial = tk.BooleanVar(value=self.filters.get("verify_partial", False))
+        ttk.Checkbutton(container, text="Check profiles with name-only or partial matches",
+                        variable=verify_partial).pack(anchor="w")
+        ttk.Label(container, text="May open more profiles. The full profile must still pass every filter.",
+                  wraplength=600).pack(anchor="w", pady=(0, 8))
         def save():
             try:
                 value = int(minimum.get())
@@ -363,7 +370,8 @@ class App:
                 messagebox.showerror("Invalid score", "Choose a minimum score from 0 to 100.", parent=dlg)
                 return
             self.filters = {name: edit.get().strip() for name, edit in edits.items()}
-            self.filters.update({"degree": degree.get(), "min_score": value})
+            self.filters.update({"degree": degree.get(), "min_score": value,
+                                 "verify_partial": verify_partial.get()})
             STORE.set_setting("ui:filters", json.dumps(self.filters, sort_keys=True))
             self.filter_summary.set(self.describe_filters())
             dlg.destroy()
@@ -393,9 +401,11 @@ class App:
     def refresh(self):
         counts, total, confirmed, possible = STORE.dashboard_stats()
         self.stats.set(f"Attempts: {total}    Sent: {counts.get('sent', 0)}    "
-                       f"Queued: {counts.get('queued', 0)}    Filtered: {counts.get('filtered', 0)}    "
-                       f"Skipped: {counts.get('skipped', 0)}    Unconfirmed: {counts.get('uncertain', 0)}    "
-                       f"Today: {confirmed} confirmed / {possible} possible")
+                       f"Unconfirmed: {counts.get('uncertain', 0)}    "
+                       f"Today: {confirmed} confirmed / {possible} possible\n"
+                       f"Queued: {counts.get('queued', 0)}    Already connected: {counts.get('connected', 0)}    "
+                       f"Pending: {counts.get('pending', 0)}    Filtered: {counts.get('filtered', 0)}    "
+                       f"Skipped: {counts.get('skipped', 0)}")
 
     def retry_skips(self):
         if self.running:

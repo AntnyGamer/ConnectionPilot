@@ -914,7 +914,7 @@ class BrowserMockTests(unittest.TestCase):
         doc = html("""<p>Test Example · 1st · Policy Analyst</p>
           <button id="connect" onclick="this.textContent='Pending'">Connect</button>""")
         result, reason = self.run_mock(doc)
-        self.assertEqual(result, 'skipped', reason)
+        self.assertEqual(result, 'connected', reason)
         self.assertIn('first-degree connection', reason)
         self.assertEqual(self.db.total_attempts(), 0)
         self.assertEqual(self.page.locator('#connect').inner_text(), 'Connect')
@@ -923,16 +923,16 @@ class BrowserMockTests(unittest.TestCase):
         doc = html("""<span>1st</span><button>Message</button>
           <button id="connect" onclick="this.textContent='Pending'">Connect</button>""")
         result, reason = self.run_mock(doc)
-        self.assertEqual(result, 'skipped', reason)
+        self.assertEqual(result, 'connected', reason)
         self.assertIn('first-degree connection', reason)
         self.assertEqual(self.db.total_attempts(), 0)
         self.assertEqual(self.page.locator('#connect').inner_text(), 'Connect')
 
-    def test_connected_member_with_security_bio_is_skipped_not_restricted(self):
+    def test_connected_member_with_security_bio_is_recognized(self):
         doc = html("""<span>1st</span><p>Works on CAPTCHA and unusual activity detection.</p>
           <button>Message</button><button id="connect">Connect</button>""")
         result, reason = self.run_mock(doc)
-        self.assertEqual(result, 'skipped', reason)
+        self.assertEqual(result, 'connected', reason)
         self.assertIn('first-degree', reason)
         self.assertEqual(self.db.total_attempts(), 0)
         self.assertEqual(self.page.locator('#connect').inner_text(), 'Connect')
@@ -1148,6 +1148,8 @@ class BrowserMockTests(unittest.TestCase):
         )
         for post in posts:
             with self.subTest(post=post[:70]):
+                # Each fixture exercises a fresh profile, never a second attempt.
+                self.db.clear_campaign_data()
                 doc = """<html><body><main>
                   <section><h1>Test Example</h1>
                     <button id="connect" onclick="this.textContent='Pending'">Connect</button></section>""" + post + """
@@ -1467,9 +1469,10 @@ class BrowserMockTests(unittest.TestCase):
         self.assertEqual(result, 'sent', reason)
         self.assertEqual(self.page.locator('#connect').inner_text(), 'Pending')
 
-    def test_pending_is_skipped(self):
+    def test_pending_is_recognized_without_a_new_attempt(self):
         result, _ = self.run_mock(html('<button>Pending</button>'))
-        self.assertEqual(result, 'skipped')
+        self.assertEqual(result, 'pending')
+        self.assertEqual(self.db.total_attempts(), 0)
 
     def test_profile_navigation_timeout_checks_late_account_warning(self):
         doc = html('<div role="alert">Invitation limit reached</div>')
@@ -1579,7 +1582,7 @@ class BrowserMockTests(unittest.TestCase):
             this.dataset.clicks = String(Number(this.dataset.clicks || 0) + 1);
             document.querySelector('#notices').insertAdjacentHTML(
                 'beforeend', '<p>Invitation sent</p>')">Connect</button>
-            <div id="notices"><p>Invitation sent</p></div>""")
+            <div id="notices" role="status"><p>Invitation sent</p></div>""")
         result, reason = self.run_mock(doc)
         self.assertEqual(result, 'sent', reason)
         self.assertEqual(self.page.locator('#c').get_attribute('data-clicks'), '1')

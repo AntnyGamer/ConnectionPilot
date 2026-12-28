@@ -1,12 +1,32 @@
 <img src="assets/connectionpilot.png" alt="ConnectionPilot briefcase and arrow logo" width="96" />
 
-# ConnectionPilot v1.1.3 — Windows
+# ConnectionPilot v1.1.4 — Windows
 
-**Version: v1.1.3.** The app, Windows EXE metadata and proposed GitHub release tag share this version. A draft PR does not create a public release. This is a third-party tool and is not affiliated with or endorsed by LinkedIn.
+**Version: v1.1.4.** The app, Windows EXE metadata and proposed GitHub release tag share this version. A draft PR does not create a public release. This is a third-party tool and is not affiliated with or endorsed by LinkedIn.
 
 ## Important limitations
 
 LinkedIn prohibits unauthorized automated invitations, regardless of delay or volume. Your account can be restricted or suspended. **The 500/day setting is only a local upper bound, not a LinkedIn-approved sending limit.** There is no known universally safe invitation cooldown; even longer cooldowns do not make automated sending safe. Actual sending against a live LinkedIn account is not verified and LinkedIn's changing interface may break the automation. Invitations also require recipients to accept; a request is not a confirmed connection.
+
+## What's new in v1.1.4
+
+### Finding relevant people
+
+ConnectionPilot can recognize phrases across line breaks, extra spaces and hyphens. For example, “public policy” also matches “public-policy”. Each distinct term contributes 25 points, up to 100. Profile checks ignore common recommendation panels, sidebars and member posts.
+
+For broader discovery, open **Advanced filters** and select **Check profiles with name-only or partial matches**. This is off by default because it can open more profiles. It lets a known name with no other card details, or a card with at least one relevant term below your score threshold, enter the queue for inspection. Stronger matches go first. A full profile must still meet the original score, degree and other filters before any invitation. Turning this setting on or off restarts search pagination and preserves attempt history.
+
+### When Connect is missing
+
+| Evidence on the verified profile | Dashboard result |
+|---|---|
+| First-degree badge or a Remove connection action, including in the member’s own More menu | Already connected |
+| An existing Pending or Withdraw invitation control | Pending |
+| Message alone, unavailable actions, or an unclear relationship | Skipped |
+
+The app briefly checks for late-loading controls on the same page. It never selects Remove connection or Withdraw invitation. These three results use no invitation attempts. **Already connected** and **Pending** count profiles inspected in this database. They are observations from the last inspection, not a live sync of your network. First-degree results rejected during discovery are reported separately in the activity log.
+
+A named action must match the verified member. If a dialog names another person or looks like a message composer, the app leaves the attempted invitation unconfirmed. A new status notice or the verified member’s Pending control can confirm a send. Quoted text in an article is ignored.
 
 ## Install on Windows
 
@@ -45,7 +65,7 @@ Keywords separated by commas represent alternatives (OR) within one field; activ
 - If a click may have sent an invitation but the site does not confirm, the candidate is marked **Unconfirmed**; it is not retried automatically. Uncertain attempts count toward your goal, daily cap and cooldown.
 - Unconfirmed attempts are automatically set aside and the campaign continues to another person without sending a duplicate. A separate, persistent invitation-attempt record preserves the original attempt time even when a profile's status changes. The application does not convert obsolete database formats.
 - The application prevents a second copy from starting against the same data folder, so two sessions cannot select and invite the same candidate simultaneously.
-- Pressing **Pause** before a sending action begins prevents that action. A second pause/stop check prevents the final confirmation click if a dialog is open; the candidate stays under **Unconfirmed**. An action that was already clicked may still finish. Stop/pause does not override LinkedIn's restrictions.
+- The worker checks **Pause** and **Stop** again after the database write. If interrupted before dispatching the click, it releases only the new reservation and leaves that profile queued. A second pause/stop check prevents the final confirmation click if a dialog is open; the candidate stays under **Unconfirmed**. An action that was already clicked may still finish. Stop/pause does not override LinkedIn's restrictions.
 - It halts on recognized verification, invitation-limit or restriction screens; it does not solve challenges. Normal invitation confirmation modals are handled automatically when their controls are unambiguous; unsupported relationship or email verification is skipped without asking you to click. This does not guarantee unattended operation if LinkedIn logs you out or presents a mandatory challenge.
 - Ordinary search redirects, temporary HTTP 5xx errors, and search-page navigation timeouts defer the affected phrase **for the rest of the current run**, keep its saved page cursor for a future manually started run, and let other phrases continue. After a timeout, the app checks for a restriction notice before continuing. Redirected feed links are never treated as candidates. LinkedIn HTTP 401, 403, 429 and 999 responses stop the campaign instead of retrying blocked access.
 - Each successfully loaded results page is scanned once: unreadable cards or names are reported, but do **not** automatically trigger another page visit. Discovery no longer stops at an arbitrary 15-page cutoff: previously saved page 16 cursors can continue to later results. Consecutive pages with the same set of profile links defer that phrase until a manually started run, without permanently marking the page exhausted. A page with no usable profile links also stops discovery for that phrase instead of reopening it automatically; a results page with no attached links is deferred after a single short wait. Search phrases or matching-filter changes restart pagination while retaining the invitation-attempt history.
@@ -69,7 +89,7 @@ Tests use simulated LinkedIn pages, not an authenticated LinkedIn account. A pas
 
 ## Unattended invitation handling
 
-- The program handles clearly identified **Send without a note**, **Send invitation**, **Send now**, and contextual **Send** confirmation buttons on its own.
+- The program handles clearly identified **Send without a note**, **Send invitation**, contextual **Send now**, **Send request**, and **Send** confirmation buttons on its own.
 - If LinkedIn asks for relationship or private-email proof that the program cannot truthfully supply, that candidate is skipped automatically. It never invents relationship details or email addresses.
 - If an invitation might have been initiated but cannot be confirmed, the candidate is marked **Unconfirmed**, never automatically retried, and the campaign continues to another candidate. This is a safety tradeoff; it may mean fewer confirmed invitations than requested.
 - The app stops on sign-in expiration, account limits, security/verification challenges, or explicit Stop. Such service-side requirements cannot be guaranteed away; it is not possible to promise 100% successful unattended invitations.
@@ -137,9 +157,9 @@ See [GitHub repository protection setup](.github/PROTECTIONS.md) for the
 **manual GitHub Settings** steps needed to actually enforce protection on
 `main`, and enable secret scanning and Dependabot alerts.
 
-## Dependency versions (verified December 11, 2026)
+## Dependency versions
 
-- `playwright==1.66.0` — pinned Python Playwright runtime version.
+- `playwright==1.66.1` — pinned Python Playwright runtime version.
 - `tzdata==2026.6` — latest published Python time zone data, released October 28, 2026.
 - GitHub Actions `actions/checkout@v7` and `actions/setup-python@v7` — current major versions.
 - `github/codeql-action@v4` — latest supported major version.
@@ -147,8 +167,9 @@ See [GitHub repository protection setup](.github/PROTECTIONS.md) for the
 The Windows launcher reads the pins directly from `requirements.txt` so
 Dependabot updates remain in sync with runtime installation. The Windows-only
 PyInstaller build dependency is separately pinned in `requirements-build.txt`
-so Dependabot can also monitor its updates. A Playwright
-upgrade also installs its corresponding Chromium browser if it is missing.
+so Dependabot can also monitor its updates. If the matching Chromium build is
+missing, the source launcher uses installed Chrome or Edge when available.
+Otherwise, it downloads the matching Chromium build.
 Release checks are performed with offline tests; signed-in LinkedIn behavior
 requires separate real-world verification.
 
@@ -176,7 +197,7 @@ icons for existing taskbar pins; an old pin may retain an earlier image. The
 GitHub's repository social preview must be uploaded separately in
 **Settings → General → Social preview**; committing the file does not change
 that GitHub setting.
-The displayed version is **v1.1.3**.
+The displayed version is **v1.1.4**.
 When that version's release tag already exists, a later successful main-branch build leaves the immutable published release untouched; the fresh compiled EXE is still available as a GitHub Actions build artifact. Publishing a new release requires intentionally updating the version and tag.
 
 The repo also contains a **Windows-only** GitHub Actions build at
@@ -185,7 +206,7 @@ that packages a `ConnectionPilot.exe` (Python not required on the user's PC),
 embeds the icon and version metadata, and tests the actual executable's
 startup, bundled resources, timezone data, local SQLite storage and offline
 Chrome/Edge launch from a clean profile before publishing the build artifact. Download
-`ConnectionPilot-v1.1.3-Windows-EXE` from the successful workflow's Artifacts.
+`ConnectionPilot-v1.1.4-Windows-EXE` from the successful workflow's Artifacts.
 This is an unsigned executable and Windows SmartScreen may warn; no code
 signing certificate is bundled. The executable uses Chrome/Edge for Google
 sign-in and needs the relevant browser available on your PC.
@@ -205,8 +226,8 @@ Eastern-time schedule even on Windows computers without system IANA data.
 After a successful Windows build on a commit merged to `main`, GitHub Actions
 publishes the verified `ConnectionPilot.exe`, its SHA-256 checksum, and the matching PNG and ICO logo assets on the
 [latest GitHub release](https://github.com/AntnyGamer/ConnectionPilot/releases/latest).
-After the v1.1.3 code is merged into `main` and its verified Windows build succeeds, the workflow publishes **v1.1.3**. Until then, the latest public release may still be an earlier version.
-The future release tag is `v1.1.3`, bound to the verified source commit on `main`. PR builds do not publish this tag.
+After the v1.1.4 code is merged into `main` and its verified Windows build succeeds, the workflow publishes **v1.1.4**. Until then, the latest public release may still be an earlier version.
+The future release tag is `v1.1.4`, bound to the verified source commit on `main`. PR builds do not publish this tag.
 The workflow refuses to replace an existing release with a different binary. Pull request builds run checks and produce test artifacts but
 **never** publish a public release. Publishing uses a write-scoped token only
 after a successful Windows test/build job.

@@ -109,11 +109,20 @@ class Store:
                  ORDER BY score DESC, discovered_at ASC LIMIT 1""").fetchone()
             return dict(row) if row else None
 
-    def mark(self, url, status, reason=""):
-        if status not in {"queued", "sent", "skipped", "uncertain", "filtered"}:
+    def mark(self, url, status, reason="", *, reserve=False):
+        if status not in {"queued", "sent", "skipped", "uncertain", "filtered", "connected", "pending"}:
             raise ValueError("Invalid profile state")
+        if reserve and status != "uncertain":
+            raise ValueError("Only an uncertain attempt can be reserved")
         now = self._now()
         with self._conn() as db:
+            if reserve:
+                # Take the write lock before validating the queue. Never treat
+                # an older, potentially sent attempt as a new reservation.
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("""SELECT 1 FROM profiles WHERE url=? AND status='queued'
+                        AND NOT EXISTS (SELECT 1 FROM attempts WHERE url=?)""", (url, url)).fetchone():
+                    raise ValueError("Profile already processed or no longer queued")
             cur = db.execute("UPDATE profiles SET status=?, reason=?, updated_at=? WHERE url=?",
                              (status, reason[:400], now, url))
             if not cur.rowcount:
@@ -135,6 +144,19 @@ class Store:
                 # attempt ledger or cause a redundant same-value write.
                 db.execute("""UPDATE attempts SET result=?
                     WHERE url=? AND result IS NOT ?""", (status, url, status))
+        return now if reserve else None
+
+    def cancel_before_click(self, url, reserved_at):
+        """Release only this worker's reservation before dispatching any click."""
+        with self._conn() as db:
+            removed = db.execute("""DELETE FROM attempts
+                WHERE url=? AND initiated_at=? AND result='uncertain'
+                AND EXISTS (SELECT 1 FROM profiles WHERE url=? AND status='uncertain'
+                            AND updated_at=?)""", (url, reserved_at, url, reserved_at))
+            if removed.rowcount != 1:
+                raise ValueError("Attempt changed before cancellation")
+            db.execute("""UPDATE profiles SET status='queued', reason='', updated_at=?
+                WHERE url=?""", (self._now(), url))
 
     def reset_search_pages(self, searches):
         """Restart discovery when relevant keywords or filters change."""

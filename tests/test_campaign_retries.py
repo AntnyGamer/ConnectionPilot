@@ -26,6 +26,11 @@ class WorkerRecoveryTests(unittest.TestCase):
         self.page.goto = MagicMock()
         self.browser = SimpleNamespace(pages=[self.page], close=MagicMock())
         self.context = MagicMock()
+        # Simulate installed Chromium so the fake worker never searches the host
+        # for Chrome or Edge. Real browser selection is tested in test_release.
+        executable = Path(self.temp.name) / "chromium"
+        executable.touch()
+        self.context.chromium.executable_path = str(executable)
         self.context.chromium.launch_persistent_context.return_value = self.browser
         self.manager = MagicMock()
         self.manager.__enter__.return_value = self.context

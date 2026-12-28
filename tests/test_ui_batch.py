@@ -1,12 +1,30 @@
 """Offline tests for inexpensive Tk activity/event batching."""
 import queue
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from main import App, MAX_UI_EVENTS_PER_TICK
 
 
 class UIBatchTests(unittest.TestCase):
+    def test_incomplete_cards_require_an_explicit_saved_opt_in(self):
+        app = App.__new__(App)
+        for saved in ("{}", '{"verify_partial": false}', '{"verify_partial": "false"}'):
+            self.assertFalse(app.load_filters(saved)["verify_partial"])
+        app.filters = app.load_filters('{"verify_partial": true}')
+        self.assertTrue(app.filters["verify_partial"])
+        self.assertIn("check incomplete cards", app.describe_filters())
+
+    def test_dashboard_distinguishes_existing_relationships_from_attempts(self):
+        app = App.__new__(App)
+        app.stats = MagicMock()
+        counts = {"sent": 1, "connected": 3, "pending": 2, "skipped": 4}
+        with patch("main.STORE.dashboard_stats", return_value=(counts, 1, 1, 1)):
+            app.refresh()
+        text = app.stats.set.call_args.args[0]
+        for label in ("Already connected: 3", "Pending: 2", "Skipped: 4", "Attempts: 1", "Sent: 1"):
+            self.assertIn(label, text)
+
     def test_many_activity_lines_use_one_widget_mutation_batch(self):
         app = App.__new__(App)
         widget = MagicMock()
