@@ -68,9 +68,9 @@ def is_profile_action_label(value: str) -> bool:
 
 def search_result_name(text: str, label: str = "") -> str | None:
     """Read a visible member name or an explicit accessible profile-link label."""
-    generic = {"connect", "follow", "message"}
+    generic = {"connect", "follow", "message", "linkedin member"}
     lines = (text or "").splitlines()
-    visible = " ".join(lines[0].split()) if lines else ""
+    visible = next((" ".join(line.split()) for line in lines if line.strip()), "")
     if (visible.casefold() not in generic and not is_profile_action_label(visible)
             and not _GENERIC_PROFILE_LABEL.fullmatch(visible)):
         match = _NAMED_PROFILE_LABEL.fullmatch(visible)
@@ -150,15 +150,21 @@ def unique_phrases(values) -> list[str]:
     return result
 
 
+def keyword_text(value):
+    """Use the same spacing for formatted cards, profiles and user keywords."""
+    text = unicodedata.normalize("NFKC", value or "").casefold()
+    return " ".join(re.sub(r"(?<=\w)[‐‑–—-](?=\w)", " ", text).split())
+
+
 def _normalized_score_terms(terms):
     """Prepare fixed keyword terms once for a batch of profile cards."""
-    return {term.strip().casefold()
+    return {keyword_text(term)
             for term in (DEFAULT_MATCH_TERMS if terms is None else terms)
             if isinstance(term, str) and term.strip()}
 
 
 def _match_score_prepared(snippet, unique):
-    words = (snippet or "").casefold()
+    words = keyword_text(snippet)
     # Four distinct matches already reach the 100-point ceiling.
     hits = 0
     for term in unique:
@@ -228,7 +234,7 @@ def clean_terms(value) -> list[str]:
     result = []
     for item in value or []:
         if isinstance(item, str):
-            term = item.strip().casefold()
+            term = keyword_text(item)
             if term and term not in seen:
                 seen.add(term)
                 result.append(term)
@@ -250,6 +256,7 @@ def matching_signature(filters: dict, terms: list[str]) -> tuple:
               for field in (*FILTER_FIELDS, "exclude")),
         str(filters.get("degree", "Any")),
         threshold,
+        filters.get("verify_partial") is True,
     )
 
 
@@ -263,7 +270,7 @@ def connection_degree_visible(header_text: str, ordinal: str) -> bool:
                      header_text, re.I)
         or re.search(r"[·•]\s*" + ordinal
                      + r"(?:[-\s]+degree)?(?=\s*(?:[·•]|$))",
-                     header_text, re.I)
+                     header_text, re.I | re.M)
     )
 
 
@@ -271,13 +278,13 @@ def passes_profile_filters(profile_text: str, header_text: str, filters: dict | 
                            match_terms: list[str] | None = None) -> tuple[bool, str]:
     """Strictly require visible evidence for every enabled filter group."""
     f = filters or {}
-    text = " ".join((profile_text or "").casefold().split())
+    text = keyword_text(profile_text)
     if not text:
         return False, "Profile text unavailable; cannot verify filters."
     threshold = int(f.get("min_score", 0))
     if match_score(text, match_terms) < threshold:
         return False, "Profile below the minimum interest match score."
-    header = " ".join((header_text or "").casefold().split())
+    header = keyword_text(header_text)
     for field in FILTER_FIELDS:
         raw_terms = f.get(field)
         if not raw_terms:

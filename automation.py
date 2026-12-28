@@ -12,9 +12,12 @@ from urllib.parse import urlencode, urlsplit
 from google_login import browser_profile, find_browser, SUPPORTED
 from security import is_trusted_linkedin_page, safe_diagnostic
 from process_env import prepare_external_processes
+from profile_actions import (CONNECT, MORE, REMOVE, PENDING, EXTRAS, controls,
+                             matches_control, open_profile_menu, outside_profile, profile_text,
+                             relationship, confirmation_count, invitation_dialog_action)
 
 from logic import (has_stop_signal, in_work_hours, local_now, _match_score_prepared, _normalized_score_terms,
-                   clean_terms, connection_degree_visible, _name_parts, _name_parts_match, normalize_profile, passes_profile_filters, search_result_name,
+                   clean_terms, keyword_text, connection_degree_visible, _name_parts, _name_parts_match, normalize_profile, passes_profile_filters, search_result_name,
                    seconds_until_next_send, seconds_until_tomorrow, seconds_until_work_hours,
                    unique_phrases)
 
@@ -391,6 +394,13 @@ def collect_results(page, store, searches, match_terms, stop_event, notify, targ
                 name = search_result_name(anchor.inner_text(timeout=1200) or "")
                 if not name:
                     name = search_result_name("", anchor.get_attribute("aria-label") or "")
+                if not name and anchor.get_attribute("aria-labelledby"):
+                    # Only use a label explicitly tied to this link. A nearby
+                    # heading may describe another member or the whole page.
+                    label = anchor.evaluate(r"""el => (el.getAttribute('aria-labelledby') || '')
+                        .split(/\s+/).map(id => document.getElementById(id)?.textContent || '')
+                        .join(' ').trim()""")
+                    name = search_result_name("", label)
                 if not name:
                     continue
                 named_profile_links.add(url)
@@ -399,6 +409,7 @@ def collect_results(page, store, searches, match_terms, stop_event, notify, targ
                 # A plain "1st" in unrelated profile text is not sufficient.
                 # Search UI changes frequently. Use nearest card with enough text.
                 snippet = anchor.evaluate("""el => {
+                  if (el.closest('aside, [role="complementary"], .recommendation')) return null;
                   // Do not drop short-but-useful descriptions; never borrow
                   // search text from a different person's profile card.
                   const key = a => {
@@ -411,7 +422,7 @@ def collect_results(page, store, searches, match_terms, stop_event, notify, targ
                   };
                   const own = key(el);
                   let best = (el.innerText || '').trim();
-                  for (let n = el.parentElement, j = 0; n && j < 6;
+                  for (let n = el.parentElement, j = 0; n && j < 10;
                        n = n.parentElement, j++) {
                     // Search-page headings and filters aren't evidence about
                     // this person, even on a one-result search page.
@@ -419,10 +430,14 @@ def collect_results(page, store, searches, match_terms, stop_event, notify, targ
                     const people = n.querySelectorAll('a[href*="/in/"]');
                     if (Array.from(people).some(a => key(a) !== own)) break;
                     const t = (n.innerText || '').trim();
-                    if (t.length > best.length && t.length < 1200) best = t;
+                    if (t.length > best.length) best = t.slice(0, 1200);
+                    if (n.matches('li, [role="listitem"], .entity-result, .reusable-search__result-container'))
+                      break;
                   }
                   return best;
-                }""") or ""
+                }""")
+                if snippet is None:
+                    continue
                 if connection_degree_visible(snippet, "1st"):
                     first_degree_links.add(url)
                     # Relationship is definitive for this profile URL.
@@ -440,16 +455,17 @@ def collect_results(page, store, searches, match_terms, stop_event, notify, targ
                     seen_this_page.add(url)
                     continue
                 score = _match_score_prepared(snippet, score_terms)
-                if score < minimum_score:
-                    # Never override the user's minimum relevance threshold
-                    # based solely on a sparse search card. Users who choose
-                    # score 0 explicitly can opt in to more profile inspections.
+                # Optional discovery widens inspection only. The actual profile
+                # must still pass the configured minimum and every filter.
+                partial = settings.get("verify_partial") is True and (
+                    score > 0 or _name_parts(snippet) == _name_parts(name))
+                if score < minimum_score and not partial:
                     score_filtered_links.add(url)
                     continue
                 if exclusions is None:
                     exclusions = clean_terms(settings.get("exclude"))
                 if exclusions:
-                    folded_snippet = snippet.casefold()
+                    folded_snippet = keyword_text(snippet)
                     if any(term in folded_snippet for term in exclusions):
                         excluded_links.add(url)
                         continue
@@ -542,6 +558,10 @@ def collect_results(page, store, searches, match_terms, stop_event, notify, targ
     return added
 
 
+PROFILE_ACTION = re.compile(
+    "|".join(pattern.pattern for pattern in (CONNECT, MORE, PENDING, REMOVE)) + "|^Message$", re.I)
+
+
 def _profile_intro(page, expected_name):
     """Resolve the actual profile introduction across legacy and newer LinkedIn layouts.
 
@@ -574,7 +594,7 @@ def _profile_intro(page, expected_name):
     # ambiguous and must not be guessed.
     for selector in ('h1', 'h2, [role="heading"]:not(h1)', 'h3'):
         matching = [heading for heading in main.locator(selector).all()[:60]
-                    if not heading.locator("xpath=ancestor::aside").count()
+                    if not outside_profile(heading)
                     and heading.is_visible()
                     and matches_expected(heading.inner_text(timeout=3000).strip())]
         if matching:
@@ -584,7 +604,7 @@ def _profile_intro(page, expected_name):
         # than a heading. Require title corroboration and one candidate.
         for selector, limit in (("p", 80), ("span", 120)):
             matching = [node for node in main.locator(selector).all()[:limit]
-                        if not node.locator("xpath=ancestor::aside").count()
+                        if not outside_profile(node)
                         and node.is_visible()
                         and matches_expected(node.inner_text(timeout=2000).strip())]
             if matching:
@@ -603,10 +623,11 @@ def _profile_intro(page, expected_name):
             break
         if current.evaluate('el => el.tagName.toLowerCase() === "main"'):
             break
-        actions = current.get_by_role("button", name=re.compile(
-            r"^(?:Connect(?: with .+)?|Pending|Message|More(?: actions)?|Remove connection|Invite .* to connect)$", re.I)).or_(
-            current.get_by_role("link", name=re.compile(r"^(?:Connect(?: with .+)?|Invite .* to connect|Pending|Remove connection)$", re.I)))
-        if any(action.is_visible() for action in actions.all()):
+        actions = current.get_by_role("button", name=PROFILE_ACTION).or_(
+            current.get_by_role("link", name=PROFILE_ACTION))
+        has_controls = any(action.is_visible() for action in actions.all())
+        # Some first-degree profiles show only the degree, with no action row.
+        if has_controls or relationship(current, expected_name, current.inner_text(timeout=3000)):
             # Never widen the panel into a sidebar or another person's card.
             # If there was a verified smaller panel, its More action is still
             # a safe fallback; an unrelated Connect action is not.
@@ -615,26 +636,20 @@ def _profile_intro(page, expected_name):
                    for h in headings):
                 return (fallback, None) if fallback is not None else (
                     None, "Action panel also contains other headings; nothing clicked.")
-            if current.locator("aside").count():
+            if current.locator(EXTRAS).count():
                 return (fallback, None) if fallback is not None else (
                     None, "Action panel contains a sidebar; nothing clicked.")
 
-            connects = current.get_by_role("button", name=re.compile(
-                r"^(?:Connect(?: with .+)?|Invite .* to connect)$", re.I)).or_(
-                current.get_by_role("link", name=re.compile(r"^(?:Connect(?: with .+)?|Invite .* to connect)$", re.I)))
-            direct = [button for button in connects.all() if button.is_visible()]
+            direct = controls(current, CONNECT)
             if len(direct) > 1:
                 return None, "Multiple visible Connect controls; nothing clicked."
             if len(direct) == 1:
                 return current, None
-            # Pending/connected is definitive; do not widen to another Connect.
-            if find_first_action(current, "Pending") or find_first_action(current, "Remove connection"):
+            if not has_controls or controls(current, PENDING) or controls(current, REMOVE):
                 return current, None
             if fallback is None:
                 fallback = current
-            # Widen only for a verified More panel. A Message-only panel
-            # could sit beside another person's recommendation card.
-            if not find_first_action(current, "More") and not find_first_action(fallback, "More"):
+            if not controls(current, MORE) and not controls(fallback, MORE):
                 return current, None
         current = current.locator('xpath=..')
     if fallback is not None:
@@ -642,53 +657,39 @@ def _profile_intro(page, expected_name):
     return None, "Verified profile name, but couldn't locate its own action panel. Nothing clicked."
 
 
-def find_first_action(intro, name):
-    """Only accept one explicit action in the verified person's introduction."""
-    pattern = (re.compile(r"^(?:Connect(?: with .+)?|Invite .* to connect)$", re.I) if name == "Connect"
-               else re.compile(r"^" + re.escape(name) + (r"(?: actions)?$" if name == "More" else r"$"), re.I))
-    buttons = intro.get_by_role("button", name=pattern)
-    if name in ("Connect", "Pending", "Remove connection"):
-        buttons = buttons.or_(intro.get_by_role("link", name=pattern))
-    matches = [button for button in buttons.all() if button.is_visible()]
-    return matches[0] if len(matches) == 1 else None
+def _pending_for(header, person):
+    pending = controls(header, PENDING)
+    return len(pending) == 1 and matches_control(pending[0], PENDING, person)
 
 
-def invitation_dialog_action(dialog):
-    """Identify a send control only inside a verified invitation dialog.
-
-    Never click a generic Send control from a chat or message composer.
-    Return (button, reason), with None for unsupported/ambiguous dialogs.
-    """
-    content = dialog.inner_text(timeout=3000)
-    if re.search(r"How do you know|don.t know each other|enter.*email|email address|verify.*relationship", content, re.I):
-        return None, "LinkedIn requires relationship or email confirmation; skipped automatically."
-    patterns = (
-        re.compile(r"^Send without (?:a )?note$", re.I),
-        re.compile(r"^Send invitation$|^Send now$|^Send request$", re.I),
-    )
-    for pattern in patterns:
-        choices = [b for b in dialog.get_by_role("button", name=pattern).all()
-                   if b.is_visible() and b.is_enabled()]
-        if len(choices) == 1:
-            return choices[0], ""
-        if len(choices) > 1:
-            return None, "Multiple invitation send controls; left unconfirmed and continued."
-    # Some invitation modals label the action simply 'Send'. Require clear
-    # invitation context so we never send an unrelated direct message.
-    if re.search(r"\b(invitation|invite|connect)\b", content, re.I) and not re.search(
-        r"\b(message|inmail|chat|compose)\b", content, re.I
-    ):
-        choices = [b for b in dialog.get_by_role("button", name=re.compile(r"^Send$", re.I)).all()
-                   if b.is_visible() and b.is_enabled()]
-        if len(choices) == 1:
-            return choices[0], ""
-    return None, "Unrecognized invitation dialog; set aside automatically without another click."
+def _connect_action(page, header, person):
+    """Return one verified action, or a non-sending outcome with its reason."""
+    choices = controls(header, CONNECT)
+    in_menu = False
+    if not choices:
+        more = controls(header, MORE)
+        if len(more) != 1 or not matches_control(more[0], MORE, person):
+            return None, ("skipped", "No Connect option in verified profile introduction. Relationship unknown.")
+        menu = open_profile_menu(page, header, more[0])
+        check_protection(page)
+        if menu is None:
+            return None, ("skipped", "No unambiguous Connect menu action. Relationship unknown.")
+        existing = relationship(menu, person)
+        if existing:
+            return None, existing
+        choices = controls(menu, CONNECT, menu=True)
+        in_menu = True
+    if len(choices) != 1 or not matches_control(choices[0], CONNECT, person):
+        reason = ("No unambiguous Connect menu action." if in_menu else
+                  "No Connect option in verified profile introduction.")
+        return None, ("skipped", reason + " Recipient could not be verified.")
+    return choices[0], None
 
 
 def send_one(page, profile, store, notify, filters=None, match_terms=None,
              stop_event=None, pause_event=None, pre_click_check=None,
              pre_confirm_check=None):
-    """Return sent/skipped/uncertain; never retry a potentially successful invitation."""
+    """Inspect one verified member and never retry a potentially sent invitation."""
     url = profile["url"]
     notify("Checking " + profile["name"] + " …")
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -724,29 +725,37 @@ def send_one(page, profile, store, notify, filters=None, match_terms=None,
                 break
     if header is None:
         return "skipped", error
-    # Check relationship before applying interest filters. Existing
-    # connections should always be skipped, not relabeled as filtered.
-    intro_text = header.inner_text(timeout=5000)
-    degree_text = re.compile(r"^1st(?:[-\s]*degree(?:[-\s]*connection)?)?$", re.I)
-    degree_badges = header.get_by_text(degree_text)
-    first_degree = connection_degree_visible(intro_text, "1st")
-    if first_degree or any(badge.is_visible() for badge in degree_badges.all()[:30]):
-        return "skipped", "Already a first-degree connection; no invitation needed."
-    for label in ("Pending", "Remove connection"):
-        if find_first_action(header, label):
-            return "skipped", f"Already connected or invitation pending ({label})."
+    person = profile["name"]
+    # Message can render before either the degree badge or the Connect
+    # control. Reinspect this same introduction without another navigation.
+    for retry in range(4):
+        intro_text = header.inner_text(timeout=5000)
+        existing = relationship(header, person, intro_text)
+        if existing:
+            return existing
+        if retry == 3 or controls(header, CONNECT) or controls(header, MORE):
+            break
+        page.wait_for_timeout(300)
+        check_protection(page)
+        if normalize_profile(page.url) != url:
+            return "skipped", "Profile changed while checking relationship. Nothing clicked."
+        header, error = _profile_intro(page, person)
+        if header is None:
+            return "skipped", error
+    if stop_event is not None and stop_event.is_set():
+        raise StopRun()
+    if pause_event is not None and pause_event.is_set():
+        return "paused", "Paused before sending; candidate remains queued."
+    # A member can have a relationship action only inside More. Inspect that
+    # menu even when their visible profile would fail a campaign filter.
+    connect, outcome = _connect_action(page, header, person)
+    if outcome:
+        return outcome
     if filters is not None:
         try:
             # Check the selected person's actual visible profile before inviting.
             # Absence of evidence causes a skip, never a guessed match.
-            main_region = page.locator("main")
-            # Preserve the existing 12,000-character filter window without
-            # transferring the remainder of a potentially huge profile.
-            try:
-                visible = main_region.evaluate(
-                    "el => (el.innerText || '').slice(0, 12000)", timeout=8000)
-            except AttributeError:
-                visible = main_region.inner_text(timeout=8000)[:12000]
+            visible = profile_text(page.locator("main"))
             passed, reason = passes_profile_filters(
                 visible, intro_text[:2000], filters, match_terms)
             if not passed:
@@ -754,42 +763,10 @@ def send_one(page, profile, store, notify, filters=None, match_terms=None,
         except Exception:
             return "filtered", "Profile information unavailable; could not verify filters."
 
-    # Message may coexist with Connect (e.g. open-profile messaging),
-    # so it isn't proof of an existing first-degree connection.
-    connect = find_first_action(header, "Connect")
-    if not connect:
-        more = find_first_action(header, "More")
-        if more:
-            more.click()
-            # The menu can render asynchronously; do not mislabel a slow
-            # Connect entry as ambiguous because a fixed delay elapsed.
-            # Only accept an explicitly labeled menu item once visible.
-            menu_action = re.compile(r"^(?:Connect(?: with .+)?|Invite .* to connect)$", re.I)
-            # Some LinkedIn menus expose their option as a button rather than
-            # an ARIA menuitem. Only include buttons inside a real menu.
-            menu = page.get_by_role("menu")
-            candidates = page.get_by_role("menuitem", name=menu_action).or_(
-                menu.get_by_role("button", name=menu_action)).or_(
-                menu.get_by_role("link", name=menu_action))
-            try:
-                candidates.first.wait_for(state="visible", timeout=1600)
-            except Exception:
-                pass
-            check_protection(page)
-            visible = [c for c in candidates.all() if c.is_visible()]
-            if len(visible) == 1:
-                connect = visible[0]
-            else:
-                return "skipped", "No unambiguous Connect menu action."
-        else:
-            return "skipped", "No Connect option in verified profile introduction."
-
-    # A pre-existing notice isn't evidence that *this* invitation was sent.
-    sent_pattern = re.compile(r"Invitation sent|Your invitation has been sent|Invitation pending", re.I)
-    existing_notice = page.get_by_text(sent_pattern)
-    # Counting existing notices lets us recognize an additional confirmation
-    # without mistaking an unchanged old notice for this person's invitation.
-    previous_notice_count = sum(node.is_visible() for node in existing_notice.all())
+    # Reject pre-existing dialogs. A subsequent Send must belong to this click.
+    if any(d.is_visible() for d in page.get_by_role("dialog").all()):
+        return "skipped", "A dialog was already open before Connect. Nothing clicked."
+    previous_notice_count = confirmation_count(page, person)
     # A late navigation or cross-site redirect must never initiate an invitation.
     if not is_trusted_linkedin_page(page.url) or normalize_profile(page.url) != url:
         return "skipped", "Profile navigated away before the Connect click; nothing clicked."
@@ -814,11 +791,26 @@ def send_one(page, profile, store, notify, filters=None, match_terms=None,
     # the user's goal, cap or cooldown.
     if not connect.is_visible() or not connect.is_enabled():
         return "skipped", "Connect action is unavailable; nothing clicked."
-    # Persist uncertainty immediately before the first potentially sending click.
-    # A page-load failure before this point leaves the person safely queued.
-    store.mark(url, "uncertain", "Connect action initiated; never retry automatically.")
+    # Pin the exact node. A dynamic locator could retarget another member
+    # after the guard or while waiting for the SQLite write.
+    button = connect.element_handle(timeout=1500)
+    if not button or not matches_control(button, CONNECT, person):
+        return "skipped", "Connect recipient changed during preflight."
+    check_protection(page)
+    if normalize_profile(page.url) != url:
+        return "skipped", "Profile navigated away before the Connect click; nothing clicked."
+    reserved = store.mark(url, "uncertain", "Connect action initiated; never retry automatically.",
+                          reserve=True)
+    # Cancellation is safe only until click() is dispatched. After that point
+    # even a timeout must preserve the reservation to prevent duplicate sends.
+    if ((stop_event is not None and stop_event.is_set()) or
+            (pause_event is not None and pause_event.is_set())):
+        store.cancel_before_click(url, reserved)
+        if stop_event is not None and stop_event.is_set():
+            raise StopRun()
+        return "paused", "Paused before sending; candidate remains queued."
     try:
-        connect.click(timeout=7000)
+        button.click(timeout=7000)
         page.wait_for_timeout(700)
         check_protection(page)
         # Wait briefly for asynchronously rendered confirmation controls. A
@@ -827,7 +819,7 @@ def send_one(page, profile, store, notify, filters=None, match_terms=None,
         for _ in range(5):
             dialogs = page.get_by_role("dialog")
             visible_dialogs = [d for d in dialogs.all() if d.is_visible()]
-            if visible_dialogs or find_first_action(header, "Pending"):
+            if visible_dialogs or _pending_for(header, person):
                 break
             page.wait_for_timeout(300)
         check_protection(page)
@@ -838,7 +830,7 @@ def send_one(page, profile, store, notify, filters=None, match_terms=None,
             txt = d.inner_text(timeout=3000)
             if has_stop_signal(txt):
                 raise ProtectionScreen("LinkedIn displayed an invitation warning")
-            action, reason = invitation_dialog_action(d)
+            action, reason = invitation_dialog_action(d, person, url)
             if not action:
                 if reason.startswith("LinkedIn requires"):
                     return "skipped", reason
@@ -857,16 +849,24 @@ def send_one(page, profile, store, notify, filters=None, match_terms=None,
             # pre-click cooldown check here or try this invitation again.
             if pre_confirm_check is not None and not pre_confirm_check():
                 return "uncertain", "Sending window or daily cap changed before final confirmation; no second click."
+            # Recheck the dialog after the callback in case its content changed.
+            check_protection(page)
+            if normalize_profile(page.url) != url or len(
+                    [dlg for dlg in page.get_by_role("dialog").all() if dlg.is_visible()]) != 1:
+                return "uncertain", "Confirmation context changed. No second click."
+            action, reason = invitation_dialog_action(d, person, url)
+            if action is None:
+                return "uncertain", reason
+            final_button = action.element_handle(timeout=1500)
             # The confirmation callback can also block on SQLite. Never
             # send a second/final click after Stop or Pause arrived there.
             if ((stop_event is not None and stop_event.is_set()) or
                     (pause_event is not None and pause_event.is_set())):
                 return "uncertain", "Confirmation interrupted after eligibility check; no final click."
-            action.click(timeout=7000)
+            final_button.click(timeout=7000)
         # LinkedIn can re-render the introduction after the final click.
         # Refresh the verified profile's action panel instead of relying on
         # a potentially stale locator. No new phrases or second send clicks.
-        sent_notice = page.get_by_text(sent_pattern)
         current_header = header
         for attempt in range(21):
             # A notice on a different member's page is not proof that this
@@ -888,16 +888,11 @@ def send_one(page, profile, store, notify, filters=None, match_terms=None,
             pending = None
             if normalize_profile(page.url) == url:
                 try:
-                    pending = find_first_action(current_header, "Pending")
+                    pending = _pending_for(current_header, person)
                 except Exception:
                     # An obsolete header can be replaced at next refresh.
                     pass
-            # Keep the common no-previous-notice path short-circuiting,
-            # while still detecting additional notices beside existing ones.
-            visible_notices = (node.is_visible() for node in sent_notice.all())
-            new_notice = (sum(visible_notices) > previous_notice_count
-                          if previous_notice_count else any(visible_notices))
-            if pending or new_notice:
+            if pending or confirmation_count(page, person) > previous_notice_count:
                 check_protection(page)
                 return "sent", "Invitation confirmed by LinkedIn UI."
             if attempt < 20:
@@ -1144,7 +1139,7 @@ def run_campaign(store, config, stop_event: threading.Event, pause_event: thread
                     # non-retry. Continue with a different candidate instead
                     # of stopping for a manual confirmation.
                     notify("Unconfirmed attempt set aside; continuing automatically with another profile.")
-                if result in ("skipped", "filtered"):
+                if result in ("skipped", "filtered", "connected", "pending"):
                     # Throttle skips too, so search/profile navigation isn't rapid-fire.
                     wait_or_stop(12, stop_event, pause_event, notify)
                     continue

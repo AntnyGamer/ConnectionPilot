@@ -20,6 +20,16 @@ class DependencyTests(unittest.TestCase):
         self.assertIn("playwright", pins)
         self.assertEqual(pins["tzdata"], "2026.6")
 
+    def test_playwright_documentation_matches_runtime_pin(self):
+        version = bootstrap.pinned_dependencies()["playwright"]
+        readme = (bootstrap.BASE_DIR / "README.md").read_text(encoding="utf-8")
+        notices = (bootstrap.BASE_DIR / "THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
+        self.assertIn(f"`playwright=={version}`", readme)
+        self.assertIn(f"* playwright {version} (", notices)
+        self.assertIn(f"Playwright {version} Python bindings and driver", notices)
+        self.assertIn(f"pypi.org/project/playwright/{version}/#files", notices)
+        self.assertIn(f"playwright-python/v{version}/LICENSE", notices)
+
     def test_launcher_avoids_chromium_download_when_chrome_or_edge_is_present(self):
         from unittest.mock import MagicMock
         browser = MagicMock()
