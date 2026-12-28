@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_release_only_on_successful_main_build(self):
-        workflow = (ROOT / '.github/workflows/windows-build.yml').read_text()
+        workflow = (ROOT / '.github/workflows/windows-build.yml').read_text(encoding="utf-8")
         self.assertIn('needs: build-windows-exe', workflow)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", workflow)
         self.assertIn('contents: write', workflow)
@@ -43,11 +43,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         windows_version = f"{major}.{minor}.{patch}.0"
         windows_tuple = f"({major}, {minor}, {patch}, 0)"
 
-        metadata = (ROOT / "assets/connectionpilot_version.txt").read_text()
-        windows = (ROOT / ".github/workflows/windows-build.yml").read_text()
-        tests = (ROOT / ".github/workflows/tests.yml").read_text()
-        readme = (ROOT / "README.md").read_text()
-        builder = (ROOT / "scripts/build_windows.py").read_text()
+        metadata = (ROOT / "assets/connectionpilot_version.txt").read_text(encoding="utf-8")
+        windows = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        tests = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        builder = (ROOT / "scripts/build_windows.py").read_text(encoding="utf-8")
 
         self.assertIn(f"filevers={windows_tuple}", metadata)
         self.assertIn(f"prodvers={windows_tuple}", metadata)
@@ -79,9 +79,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("that page remains pending", readme)
 
     def test_exe_smoke_validation_blocks_artifact_publication(self):
-        workflow = (ROOT / '.github/workflows/windows-build.yml').read_text()
-        builder = (ROOT / 'scripts/build_windows.py').read_text()
-        app = (ROOT / 'main.py').read_text()
+        workflow = (ROOT / '.github/workflows/windows-build.yml').read_text(encoding="utf-8")
+        builder = (ROOT / 'scripts/build_windows.py').read_text(encoding="utf-8")
+        app = (ROOT / 'main.py').read_text(encoding="utf-8")
         self.assertIn('Smoke-test the actual packaged EXE offline', workflow)
         self.assertIn('PLAYWRIGHT_BROWSERS_PATH', workflow)
         self.assertIn("The browser uses a separate TemporaryDirectory", workflow)
@@ -97,7 +97,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('def smoke_test_exe(result_path):', app)
         self.assertIn('page.goto("about:blank", timeout=10000)', app)
         self.assertIn('prepare_external_processes()', app)
-        process_env = (ROOT / 'process_env.py').read_text()
+        process_env = (ROOT / 'process_env.py').read_text(encoding="utf-8")
         self.assertIn('SetDllDirectoryW(None)', process_env)
 
     def test_uses_existing_playwright_chromium(self):
